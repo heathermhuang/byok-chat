@@ -8,9 +8,7 @@ test('deploy asset headers include browser security policy', () => {
 
   assert.match(headers, /^\/\*/m)
   assert.match(headers, /Content-Security-Policy: .*frame-ancestors 'none'/)
-  assert.match(headers, /script-src 'self' https:\/\/static\.cloudflareinsights\.com/)
   assert.match(headers, /script-src .*https:\/\/www\.googletagmanager\.com/)
-  assert.match(headers, /connect-src 'self' https:\/\/cloudflareinsights\.com/)
   assert.match(headers, /connect-src .*https:\/\/www\.google-analytics\.com/)
   assert.match(headers, /Cross-Origin-Opener-Policy: same-origin/)
   assert.match(headers, /Referrer-Policy: strict-origin-when-cross-origin/)
@@ -96,4 +94,13 @@ test('still rejects changed discovery schemas and changed static asset bytes', a
   assert.equal(report.comparison.rows.find((row) => row.path === '/openapi.json')?.status, 'diff')
   assert.equal(report.comparison.rows.find((row) => row.path === '/assets/app.js')?.status, 'diff')
   assert.equal(report.comparison.rows.find((row) => row.path === '/.well-known/ai-catalog.json')?.status, 'match')
+})
+
+test('the three official hosts suppress automatic beacon injection on every asset path', () => {
+  const headers = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8')
+  const worker = readFileSync(new URL('../src/worker.ts', import.meta.url), 'utf8')
+  for (const host of ['byok.chat','www.byok.chat','staging.byok.chat']) {
+    assert.ok(headers.includes('https://' + host + '/*\n  Cache-Control: public, max-age=0, must-revalidate, no-transform'),host)
+  }
+  assert.doesNotMatch(headers + worker,/cloudflareinsights\.com/)
 })

@@ -35,7 +35,9 @@ Production stays untouched until the user explicitly approves a production deplo
 1. Run `npm run release:assets`.
 2. If it prints `MATCH`, staging and production currently serve the same HTML and built asset hashes.
 3. If it prints `DIFF`, inspect the listed asset paths before deciding whether production should move.
-4. Do not deploy production from this checklist unless the user explicitly approves it.
+4. Run `node scripts/analytics-opt-out.mjs --candidate` against the built assets with intercepted collection. Check both origins, existing tabs, reload, manual fallback and first-use requests.
+5. Do not deploy production from this checklist unless the user explicitly approves it.
+6. After promotion run `node scripts/analytics-opt-out.mjs` against the live hosts. Confirm no analytics requests start after withdrawal, including on the other hostname. The first visit should have one sanitized Google page view and no Cloudflare Web Analytics script.
 
 ## Rollback Notes
 
