@@ -13,12 +13,12 @@ const marker = 'analytics-check-marker'
 const consentKey = 'byok.chat.consent.v1'
 
 function kind(url) {
-  if (url.hostname.endsWith('cloudflareinsights.com') || url.pathname.startsWith('/cdn-cgi/rum')) return 'cloudflare'
-  if (url.hostname.endsWith('googletagmanager.com')) return 'tag'
-  if (url.hostname.endsWith('google-analytics.com') || url.pathname.endsWith('/collect')) return 'google'
+  if (url.hostname === 'cloudflareinsights.com' || url.hostname.endsWith('.cloudflareinsights.com') || url.pathname.startsWith('/cdn-cgi/rum')) return 'cloudflare'
+  if (url.hostname === 'googletagmanager.com' || url.hostname.endsWith('.googletagmanager.com')) return 'tag'
+  if (url.hostname === 'google-analytics.com' || url.hostname.endsWith('.google-analytics.com') || url.pathname.endsWith('/collect')) return 'google'
   if (url.pathname.startsWith('/analytics-bridge')) return 'frame'
   if (url.pathname === '/api/activation') return 'activation'
-  return ''
+  return hosts.includes(url.hostname) ? '' : 'unexpected-external'
 }
 
 async function candidateAsset(route, path) {
