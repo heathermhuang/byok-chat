@@ -48,6 +48,7 @@ function PrivacyPolicy() {
           <li><strong>Request data:</strong> prompts, relevant thread context, selected settings, attachments, provider endpoint, and API credentials used for the active request.</li>
           <li><strong>Operational data:</strong> IP address, request time, route, response status, security signals, and similar delivery metadata processed by Cloudflare. Short-lived service logs count request outcomes, provider presets, elapsed time and failure categories. These counters exclude keys, custom endpoint URLs, model IDs, prompts and replies.</li>
           <li><strong>First successful actions</strong> — unless you turn off analytics, this site counts the first successful key test and first chat reply in each tab session. These signals stay with this service and contain no account or conversation identifiers.</li>
+          <li><strong>Analytics preference</strong> — When you opt out, a required cookie records that choice across byok.chat and www.byok.chat. It contains no user identifier.</li>
           <li><strong>Automatic page-view analytics:</strong> page path without query parameters, page title, session statistics, approximate geography, and browser/device information. We do not send prompts, thread content, profile names, model IDs, API keys, form values, or custom user identifiers to Google Analytics.</li>
           <li><strong>Support data:</strong> information you choose to include when contacting us.</li>
         </ul>
@@ -167,6 +168,7 @@ function CookiePolicy() {
             </tbody>
           </table>
         </div>
+        <p>When you turn analytics off, the required <code>byok_analytics_off</code> cookie stores only the value 1 for up to one year. It applies your choice across byok.chat and www.byok.chat in this browser. Local refusals continue to apply on the site where you saved them, even if cookies are blocked or expire.</p>
       </section>
 
       <section>
@@ -187,7 +189,7 @@ function CookiePolicy() {
 
       <section>
         <h2>3. Change your choice</h2>
-        <p>You can allow or withdraw analytics at any time. Withdrawing consent tells the loaded tag to deny analytics storage and removes GA cookies accessible to this site. Browser settings can also block or delete cookies and local storage, but clearing required storage removes saved profiles, credentials, and threads.</p>
+        <p>You can allow or withdraw analytics at any time. Turning analytics off stops first-use counts, unloads Google Analytics and removes Google Analytics cookies accessible to this site. The official sites do not load the Cloudflare Web Analytics beacon. Browser settings can also block or delete cookies and local storage, but clearing required storage removes saved profiles, credentials, and threads.</p>
         <button className="button primary legal-settings-button" type="button" onClick={openPrivacySettings}><ShieldCheck size={16} /> Open privacy settings</button>
       </section>
 

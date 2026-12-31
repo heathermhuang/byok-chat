@@ -137,7 +137,7 @@ Production `byok.chat` and `www.byok.chat` use GA4 property `G-GJRR7KP2G1`; stag
 
 The official service counts the first successful key probe and first displayed reply once per tab session. Both events respect analytics opt-out and browser privacy signals. Only the same-origin Worker receives these counters, with no identifiers or content. Operational outcomes are recorded separately in Worker logs. See [operational checks](docs/OPERATIONS.md).
 
-Analytics cookies are scoped to the current hostname. Withdrawing consent sends a denied consent update and deletes both current-host and legacy parent-domain GA cookies accessible to the official service.
+Turning analytics off removes the Google frame, clears accessible GA cookies and stops first-use counts. A secure, one-bit refusal cookie shares the opt-out across both production hosts for up to a year. A local refusal remains effective until changed or cleared. Staging never writes the shared cookie. All three official hosts use `no-transform` on static assets to suppress the automatic Cloudflare Web Analytics beacon, including on direct visits to SPA routes. Cloudflare still delivers requests and records operational logs.
 
 Operators must provision and test the displayed privacy mailbox, identify the responsible person or legal entity, and obtain qualified legal review for their jurisdictions and business model.
 

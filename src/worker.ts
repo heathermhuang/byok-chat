@@ -45,12 +45,12 @@ type NormalizedMediaResult = ReturnType<typeof normalizeMediaPayload>
 const SECURITY_HEADERS: Record<string, string> = {
   'content-security-policy': [
     "default-src 'self'",
-    "script-src 'self' https://static.cloudflareinsights.com https://www.googletagmanager.com",
+    "script-src 'self' https://www.googletagmanager.com",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob: https:",
     "font-src 'self'",
-    "connect-src 'self' https://cloudflareinsights.com https://www.google-analytics.com https://region1.google-analytics.com",
+    "connect-src 'self' https://www.google-analytics.com https://region1.google-analytics.com",
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'",

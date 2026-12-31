@@ -137,7 +137,7 @@ test('ships direct legal routes and production discovery files', () => {
 test('withdrawal cancels an analytics continuation waiting for the tag load', async () => {
   const calls = []
   const listeners = new Map()
-  const script = { dataset: {}, addEventListener: (name, callback) => listeners.set(name, callback) }
+  const script = { dataset: {}, remove: () => { script.dataset = {} }, addEventListener: (name, callback) => listeners.set(name, callback) }
   const location = { hostname: 'byok.chat', origin: 'https://byok.chat', pathname: '/' }
   const document = {
     cookie: '', title: 'BYOK Chat',
@@ -157,7 +157,9 @@ test('withdrawal cancels an analytics continuation waiting for the tag load', as
     listeners.get('load')()
     await allowing
     assert.deepEqual(calls.slice(afterWithdrawal), [], 'a superseded grant must not configure or emit analytics')
-    await applyAnalyticsConsent(true)
+    const newGrant = applyAnalyticsConsent(true)
+    listeners.get('load')()
+    await newGrant
     assert.equal(calls.filter((entry) => entry[0] === 'event' && entry[1] === 'page_view').length, 1, 'fresh consent still permits one page view')
   } finally {
     for (const [key, descriptor] of Object.entries(originals)) {
@@ -169,7 +171,7 @@ test('withdrawal cancels an analytics continuation waiting for the tag load', as
 
 test('fresh visits default to automatic analytics without an initial consent banner', () => {
   const source = readFileSync(new URL('../src/components/PrivacyControls.tsx', import.meta.url), 'utf8')
-  assert.match(source, /preferences\?\.analytics !== false/)
+  assert.match(source, /analyticsAllowedByChoice/)
   assert.match(source, /useState<ConsentView>\('closed'\)/)
   assert.doesNotMatch(source, /view === 'banner'/)
 })
@@ -204,4 +206,104 @@ test('staging blocks analytics even if the official property was explicitly conf
   assert.equal(allowMeasurement('localhost','g-gjrr7kp2g1'),false)
   assert.equal(allowMeasurement('www.byok.chat','G-GJRR7KP2G1'),true)
   assert.equal(allowMeasurement('independent.example','G-OTHER123'),true)
+})
+
+test('an opt-out on either official host suppresses the other host and its milestones', async t => {
+  const { analyticsAllowedByChoice, recordMilestone } = await import('../src/lib/privacy.ts')
+  const storage = new MemoryStorage()
+  const session = new MemoryStorage()
+  const document = { cookie: '' }
+  const location = { hostname: 'www.byok.chat' }
+  const originals = new Map(['document','location','localStorage','sessionStorage'].map(k => [k,Object.getOwnPropertyDescriptor(globalThis,k)]))
+  t.after(() => {
+    for (const [k, desc] of originals) {
+      if (desc) Object.defineProperty(globalThis,k,desc)
+      else delete globalThis[k]
+    }
+  })
+  for (const [key,value] of Object.entries({ document,location,localStorage:storage,sessionStorage:session })) {
+    Object.defineProperty(globalThis,key,{configurable:true,value})
+  }
+  const network = t.mock.method(globalThis,'fetch',async () => new Response())
+  assert.equal(analyticsAllowedByChoice(),true)
+  saveConsentPreferences(false)
+  assert.match(document.cookie,/^byok_analytics_off=1;.*Domain=byok\.chat;.*Secure/)
+  storage.values.clear()
+  location.hostname='byok.chat'
+  assert.equal(analyticsAllowedByChoice(),false)
+  recordMilestone('first_probe')
+  recordMilestone('first_reply')
+  assert.equal(network.mock.callCount(),0)
+  location.hostname='staging.byok.chat'
+  assert.equal(analyticsAllowedByChoice(),true)
+  const originalCookie=document.cookie
+  saveConsentPreferences(true)
+  assert.equal(document.cookie,originalCookie)
+  location.hostname='byok.chat'
+  assert.equal(analyticsAllowedByChoice(),false)
+  saveConsentPreferences(true)
+  assert.match(document.cookie,/Max-Age=0/)
+  assert.equal(analyticsAllowedByChoice(),true)
+})
+
+test('the isolated bridge suppresses queued Google transports after withdrawal and during teardown', async () => {
+  const { runInNewContext } = await import('node:vm')
+  const listeners = new Map()
+  const network = []
+  const scope = {
+    navigator: { sendBeacon: () => { network.push('beacon'); return true } },
+    window: {
+      frameElement: { isConnected: true },
+      fetch: async () => { network.push('fetch'); return new Response(null, { status: 204 }) },
+      addEventListener: (name, fn) => listeners.set(name, fn),
+    },
+    document: { cookie: '' },
+    localStorage: new MemoryStorage(),
+    parent: {}, Response,
+  }
+  runInNewContext(readFileSync(new URL('../public/analytics-bridge.js', import.meta.url), 'utf8'), scope)
+  const attempt = async () => {
+    scope.navigator.sendBeacon('/collect')
+    await scope.window.fetch('/collect')
+  }
+  await attempt()
+  assert.deepEqual(network, ['beacon', 'fetch'])
+  scope.document.cookie = 'byok_analytics_off=1'
+  await attempt()
+  scope.document.cookie = ''
+  scope.localStorage.setItem(CONSENT_STORAGE_KEY, JSON.stringify({analytics:false}))
+  await attempt()
+  scope.localStorage.values.clear()
+  listeners.get('pagehide')()
+  await attempt()
+  assert.deepEqual(network, ['beacon', 'fetch'])
+})
+
+test('changing the opt-out cannot count an already reported milestone twice in one tab', async t => {
+  const { recordMilestone } = await import('../src/lib/privacy.ts')
+  const session = new MemoryStorage()
+  session.removeItem = key => session.values.delete(key)
+  const values = {
+    location: { hostname: 'staging.byok.chat' }, window: {},
+    localStorage: new MemoryStorage(), sessionStorage: session,
+  }
+  for (const [key, value] of Object.entries(values)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { value, configurable: true })
+    t.after(() => {
+      if (saved) Object.defineProperty(globalThis, key, saved)
+      else delete globalThis[key]
+    })
+  }
+  const network = t.mock.method(globalThis, 'fetch', async () => new Response())
+  recordMilestone('first_probe')
+  saveConsentPreferences(false)
+  await applyAnalyticsConsent(false)
+  recordMilestone('first_reply')
+  assert.equal(network.mock.callCount(), 1)
+  saveConsentPreferences(true)
+  await applyAnalyticsConsent(true)
+  recordMilestone('first_probe')
+  recordMilestone('first_reply')
+  assert.deepEqual(network.mock.calls.map(call => call.arguments[1].headers['x-byok-milestone']), ['first_probe', 'first_reply'])
 })

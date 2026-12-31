@@ -15,6 +15,8 @@ declare global {
 export const CONSENT_STORAGE_KEY = 'byok.chat.consent.v1'
 export const PRIVACY_SETTINGS_EVENT = 'byok:open-privacy-settings'
 
+const OPT_OUT_COOKIE = 'byok_analytics_off'
+let storageFallback: ConsentPreferences | null = null
 const CONSENT_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000
 const GOOGLE_TAG_ID = 'byok-google-analytics'
 const PRODUCTION_GA_MEASUREMENT_ID = 'G-GJRR7KP2G1'
@@ -27,6 +29,7 @@ let tagLoadPromise: Promise<void> | undefined
 let lastTrackedPage = ''
 let consentRevision = 0
 let analyticsFrame: HTMLIFrameElement | null = null
+let cancelFrameLoad: (() => void) | undefined
 
 function isValidMeasurementId(value: string) {
   return /^G-[A-Z0-9]+$/i.test(value)
@@ -42,13 +45,44 @@ export function allowMeasurement(host: string, id: string) {
   return id.toUpperCase() !== PRODUCTION_GA_MEASUREMENT_ID || PRODUCTION_ANALYTICS_HOSTS.has(host)
 }
 
+// An anonymous denial bit is shared only between the official production sites.
+// A cookie can veto analytics, but never override an explicit local refusal.
+function officialHost() {
+  return PRODUCTION_ANALYTICS_HOSTS.has(globalThis.location?.hostname)
+}
+
+function sharedOptOut() {
+  if (!officialHost()) return false
+  try {
+    return document.cookie.split(';').some(item => item.trim() === OPT_OUT_COOKIE + '=1')
+  } catch {
+    return true
+  }
+}
+
+function setSharedOptOut(off: boolean) {
+  if (!officialHost()) return
+  try {
+    document.cookie = `${OPT_OUT_COOKIE}=${off ? '1' : ''}; Domain=byok.chat; Path=/; Max-Age=${off ? 31536000 : 0}; SameSite=Lax; Secure`
+  } catch { /* Local storage still protects this origin when cookies are blocked. */ }
+}
+
+export function analyticsAllowedByChoice() {
+  const preferences = readConsentPreferences()
+  return preferences?.analytics !== false && !sharedOptOut()
+}
+
+function privacySignal() {
+  const browser = globalThis.navigator as (Navigator & { globalPrivacyControl?: boolean }) | undefined
+  return browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true
+}
+
 // Same-origin counters only. No identifier, body, referrer, profile or model is sent.
 export function recordMilestone(milestone: 'first_reply' | 'first_probe') {
   const key = 'byok.chat.session.' + milestone
   try {
     if (!['byok.chat', 'www.byok.chat', 'staging.byok.chat'].includes(location.hostname) ||
-      readConsentPreferences()?.analytics === false || navigator.doNotTrack === '1' ||
-      (navigator as Navigator & {globalPrivacyControl?: boolean}).globalPrivacyControl || sessionStorage.getItem(key)) return
+      !analyticsAllowedByChoice() || privacySignal() || sessionStorage.getItem(key)) return
     sessionStorage.setItem(key, '1')
     void fetch('/api/activation', {
       method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
@@ -60,8 +94,9 @@ export function recordMilestone(milestone: 'first_reply' | 'first_probe') {
 }
 
 export function readConsentPreferences(): ConsentPreferences | null {
-  if (typeof localStorage === 'undefined') return null
+  if (storageFallback) return storageFallback
   try {
+    if (typeof localStorage === 'undefined') return null
     const parsed = JSON.parse(localStorage.getItem(CONSENT_STORAGE_KEY) || 'null') as Partial<ConsentPreferences> | null
     if (!parsed || parsed.version !== 1 || parsed.essential !== true || typeof parsed.analytics !== 'boolean' || !parsed.updatedAt) return null
     const updatedAt = new Date(parsed.updatedAt).getTime()
@@ -80,7 +115,13 @@ export function saveConsentPreferences(analytics: boolean): ConsentPreferences {
     analytics,
     updatedAt: new Date().toISOString(),
   }
-  localStorage.setItem(CONSENT_STORAGE_KEY, JSON.stringify(preferences))
+  try {
+    localStorage.setItem(CONSENT_STORAGE_KEY, JSON.stringify(preferences))
+    storageFallback = null
+  } catch {
+    storageFallback = preferences
+  }
+  setSharedOptOut(!analytics)
   return preferences
 }
 
@@ -148,6 +189,7 @@ function loadGoogleTag() {
       resolve()
       return
     }
+    cancelFrameLoad = resolve
     const script = existing || document.createElement('iframe')
     script.id = GOOGLE_TAG_ID
     analyticsFrame = script
@@ -167,12 +209,9 @@ function loadGoogleTag() {
 
 export async function applyAnalyticsConsent(analyticsAllowed: boolean) {
   if (typeof window === 'undefined') return
-  if (!analyticsAllowed) {
-    try {
-      sessionStorage.removeItem('byok.chat.session.first_probe')
-      sessionStorage.removeItem('byok.chat.session.first_reply')
-    } catch { /* Storage may be blocked. */ }
-  }
+  if (readConsentPreferences()?.analytics === false && !sharedOptOut()) setSharedOptOut(true)
+  analyticsAllowed = analyticsAllowed && analyticsAllowedByChoice() && !privacySignal()
+  // Retain previously reported tab flags so re-enabling cannot double count.
   if (!analyticsIsConfigured()) return
   const revision = ++consentRevision
 
@@ -181,6 +220,15 @@ export async function applyAnalyticsConsent(analyticsAllowed: boolean) {
 
   if (!analyticsAllowed) {
     gtag('consent', 'update', consentState('denied'))
+    // Disable the running tag before frame teardown can fire an unload event.
+    const frameWindow = analyticsFrame?.contentWindow
+    if (frameWindow) Reflect.set(frameWindow, 'ga-disable-' + GA_MEASUREMENT_ID, true)
+    analyticsFrame?.remove()
+    analyticsFrame = null
+    cancelFrameLoad?.()
+    cancelFrameLoad = undefined
+    tagLoadPromise = undefined
+    analyticsConfigured = false
     clearGoogleAnalyticsCookies()
     lastTrackedPage = ''
     return
@@ -188,7 +236,7 @@ export async function applyAnalyticsConsent(analyticsAllowed: boolean) {
 
   gtag('consent', 'update', consentState('granted'))
   await loadGoogleTag()
-  if (revision !== consentRevision) return
+  if (revision !== consentRevision || !analyticsAllowedByChoice() || privacySignal()) return
   if (!analyticsConfigured) {
     const pageLocation = safePageLocation()
     gtag('js', new Date())

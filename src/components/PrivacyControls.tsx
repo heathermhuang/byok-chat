@@ -3,35 +3,52 @@ import { useEffect, useState } from 'react'
 import {
   applyAnalyticsConsent,
   PRIVACY_SETTINGS_EVENT,
-  readConsentPreferences,
+  analyticsAllowedByChoice,
+  CONSENT_STORAGE_KEY,
   saveConsentPreferences,
-  type ConsentPreferences,
 } from '../lib/privacy'
 
 type ConsentView = 'closed' | 'preferences'
 
 export function PrivacyControls() {
-  const [preferences, setPreferences] = useState<ConsentPreferences | null>(() => readConsentPreferences())
   const [view, setView] = useState<ConsentView>('closed')
-  const [analytics, setAnalytics] = useState(preferences?.analytics !== false)
+  const [analytics, setAnalytics] = useState(analyticsAllowedByChoice)
 
   useEffect(() => {
-    void applyAnalyticsConsent(preferences?.analytics !== false)
-  }, [preferences])
-
-  useEffect(() => {
+    const sync = () => {
+      const allowed = analyticsAllowedByChoice()
+      setAnalytics(allowed)
+      void applyAnalyticsConsent(allowed)
+    }
+    const storageChanged = (event: StorageEvent) => {
+      if (event.key === CONSENT_STORAGE_KEY || event.key === null) sync()
+    }
+    const cookieChanged = () => {
+      if (!analyticsAllowedByChoice()) sync()
+    }
     const open = () => {
-      setAnalytics(readConsentPreferences()?.analytics !== false)
+      setAnalytics(analyticsAllowedByChoice())
       setView('preferences')
     }
-    globalThis.addEventListener(PRIVACY_SETTINGS_EVENT, open)
-    return () => globalThis.removeEventListener(PRIVACY_SETTINGS_EVENT, open)
+    sync()
+    window.addEventListener(PRIVACY_SETTINGS_EVENT, open)
+    window.addEventListener('storage', storageChanged)
+    window.addEventListener('pageshow', sync)
+    window.addEventListener('focus', cookieChanged)
+    window.cookieStore?.addEventListener('change', cookieChanged)
+    return () => {
+      window.removeEventListener(PRIVACY_SETTINGS_EVENT, open)
+      window.removeEventListener('storage', storageChanged)
+      window.removeEventListener('pageshow', sync)
+      window.removeEventListener('focus', cookieChanged)
+      window.cookieStore?.removeEventListener('change', cookieChanged)
+    }
   }, [])
 
   function choose(nextAnalytics: boolean) {
-    const next = saveConsentPreferences(nextAnalytics)
-    setAnalytics(nextAnalytics)
-    setPreferences(next)
+    saveConsentPreferences(nextAnalytics)
+    void applyAnalyticsConsent(nextAnalytics)
+    setAnalytics(analyticsAllowedByChoice())
     setView('closed')
   }
 
