@@ -60,8 +60,8 @@ export function PrivacyControls() {
         <label className="consent-option">
           <input type="checkbox" checked={analytics} onChange={(event) => setAnalytics(event.target.checked)} />
           <span>
-            <strong>Google Analytics</strong>
-            <small>Optional page-view measurement. Advertising storage, signals, and personalization stay disabled.</small>
+            <strong>Google Analytics and first-use counts</strong>
+            <small>Optional page views and first-use counts. Only this site receives first-use counts. Advertising storage, signals, and personalization stay disabled.</small>
           </span>
         </label>
 

@@ -26,7 +26,7 @@ Read [the security model](docs/SECURITY_MODEL.md) before self-hosting or changin
 - comparison across saved profiles;
 - permissioned search and public-URL reader tools;
 - usage, latency, token, and approximate known-model cost metadata; and
-- consent-gated, page-level analytics on the official hosted service.
+- automatic public page views with opt-out controls and separate first-use counts on the official service.
 
 ## Architecture
 
@@ -131,9 +131,11 @@ the report retains their raw hashes and explicitly identifies normalized matches
 
 ## Privacy and analytics
 
-The official service publishes privacy, terms, and cookie pages at `/privacy`, `/terms`, and `/cookies`. Google Analytics is not requested until the visitor opts in. Advertising storage, advertising user data, advertising personalization, and Google Signals remain disabled.
+The official service publishes privacy, terms, and cookie pages at `/privacy`, `/terms`, and `/cookies`. Public page statistics start automatically unless the visitor opts out or signals Do Not Track or Global Privacy Control. Advertising storage, advertising user data, advertising personalization, and Google Signals remain disabled.
 
-Production `byok.chat` and `www.byok.chat` use GA4 property `G-GJRR7KP2G1`; localhost and staging stay analytics-free unless a build explicitly supplies `VITE_GA_MEASUREMENT_ID`. Analytics events exclude query parameters, prompts, thread content, profile names, model IDs, API keys, and form values.
+Production `byok.chat` and `www.byok.chat` use GA4 property `G-GJRR7KP2G1`; staging never loads Google Analytics, even when the build sets a measurement ID. Self-hosters may configure a separate property. Analytics events exclude query parameters, prompts, thread content, profile names, model IDs, API keys, and form values.
+
+The official service counts the first successful key probe and first displayed reply once per tab session. Both events respect analytics opt-out and browser privacy signals. Only the same-origin Worker receives these counters, with no identifiers or content. Operational outcomes are recorded separately in Worker logs. See [operational checks](docs/OPERATIONS.md).
 
 Analytics cookies are scoped to the current hostname. Withdrawing consent sends a denied consent update and deletes both current-host and legacy parent-domain GA cookies accessible to the official service.
 

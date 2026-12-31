@@ -1,9 +1,17 @@
+import { advice } from './outcomes'
 import { parseModelList, type ByokModel, type ModelCapability } from './model-utils'
 import { estimateTokens, estimateUsageCost } from './usage'
 import type { ByokProfile } from './profiles'
 import type { RunMetadata, ThreadMessage, ToolRecord } from './threads'
 import type { ToolSettings } from './tools'
 import type { InputAttachment } from './attachments'
+
+function errorDetail(body: { error?: { message?: string; code?: string }; message?: string }, fallback: string) {
+  const message = body.error?.message || body.message || fallback
+  const code = body.error?.code
+  const hint = code && Object.hasOwn(advice, code) ? advice[code as keyof typeof advice] : ''
+  return hint && !message.includes(hint) ? message + ' ' + hint : message
+}
 
 export async function fetchModels(profile: ByokProfile): Promise<ByokModel[]> {
   const response = await fetch('/api/models', {
@@ -17,7 +25,7 @@ export async function fetchModels(profile: ByokProfile): Promise<ByokModel[]> {
   })
   const body = await response.json().catch(() => ({})) as { error?: { message?: string }; message?: string }
   if (!response.ok) {
-    throw new Error(body.error?.message || body.message || `Failed to fetch models (${response.status})`)
+    throw new Error(errorDetail(body, `Failed to fetch models (${response.status})`))
   }
   return parseModelList(body)
 }
@@ -25,6 +33,7 @@ export async function fetchModels(profile: ByokProfile): Promise<ByokModel[]> {
 export type MediaMode = Extract<ModelCapability, 'image_generation' | 'video_generation'>
 
 export type GeneratedMediaAttachment = {
+  contentId?: string
   kind: 'image' | 'video'
   url: string
   mediaType: string
@@ -103,8 +112,9 @@ export async function sendChat(profile: ByokProfile, messages: ThreadMessage[], 
   const body = await response.json().catch(() => ({})) as Partial<ChatJsonResult> & { error?: { message?: string }; message?: string }
   const latencyMs = Math.round(performance.now() - startedAt)
   if (!response.ok) {
-    throw new Error(body.error?.message || body.message || `Chat request failed (${response.status})`)
+    throw new Error(errorDetail(body, `Chat request failed (${response.status})`))
   }
+  if (!body.text?.trim()) throw new Error(advice.invalid_response)
   const inputTokens = body.metadata?.inputTokens ?? estimateTokens(messages.map((message) => message.text).join('\n'))
   const outputTokens = body.metadata?.outputTokens ?? estimateTokens(body.text || '')
   const metadata = estimateUsageCost(profile.selectedModel, {
@@ -162,7 +172,7 @@ export async function generateMedia(profile: ByokProfile, mode: MediaMode, promp
   })
   const body = await response.json().catch(() => ({})) as Partial<MediaGenerationResult> & { error?: { message?: string }; message?: string }
   if (!response.ok) {
-    throw new Error(body.error?.message || body.message || `Media request failed (${response.status})`)
+    throw new Error(errorDetail(body, `Media request failed (${response.status})`))
   }
   return {
     mode,
@@ -190,7 +200,7 @@ export async function checkMediaJob(profile: ByokProfile, job: PendingMediaJob, 
   })
   const body = await response.json().catch(() => ({})) as Partial<MediaGenerationResult> & { error?: { message?: string }; message?: string }
   if (!response.ok) {
-    throw new Error(body.error?.message || body.message || `Video status request failed (${response.status})`)
+    throw new Error(errorDetail(body, `Video status request failed (${response.status})`))
   }
   return {
     mode: 'video_generation',
@@ -201,4 +211,18 @@ export async function checkMediaJob(profile: ByokProfile, job: PendingMediaJob, 
     upstreamStatus: body.upstreamStatus,
     fallbackUsed: body.fallbackUsed,
   }
+}
+
+
+export async function downloadVideo(profile: ByokProfile, requestId: string, signal: AbortSignal) {
+  if (!['openai', 'openrouter'].includes(profile.provider) || !profile.apiKey) throw new Error('Unlock the original provider profile to load this video.')
+  const response = await fetch('/api/media/status', {
+    method: 'POST', signal, headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ provider: profile.provider, baseUrl: profile.baseUrl, apiKey: profile.apiKey,
+      requestId, model: profile.selectedModel, content: true }),
+  })
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('video/mp4')) {
+    throw new Error('Video download failed. Check the original account and whether the file is still available.')
+  }
+  return response.blob()
 }

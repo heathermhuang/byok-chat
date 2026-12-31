@@ -20,7 +20,9 @@
     "test:browser": "node scripts/browser-smoke.mjs",
     "test:agents": "node scripts/agent-readiness-smoke.mjs",
     "verify:official-env": "node --env-file=.env.official scripts/check-public-env.mjs",
-    "verify:public-env": "node scripts/check-public-env.mjs"
+    "verify:public-env": "node scripts/check-public-env.mjs",
+    "monitor:staging": "wrangler tail byok-chat-staging --format json --search byok_outcome | node scripts/monitor.mjs",
+    "monitor:production": "wrangler tail byok-chat --format json --search byok_outcome | node scripts/monitor.mjs"
   },
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
@@ -41,24 +43,29 @@
     "react"
   ],
   "dependencies": {
-    "@assistant-ui/react": "^0.15.11",
-    "lucide-react": "^1.30.0",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
+    "@assistant-ui/react": "^0.15.32",
+    "lucide-react": "^1.70.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "unpdf": "^1.8.0"
+    "unpdf": "^2.1.0"
   },
   "devDependencies": {
-    "@types/node": "^26.2.0",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
-    "@vitejs/plugin-react": "^6.0.5",
-    "jsdom": "^30.0.1",
-    "playwright": "^1.62.1",
-    "tsx": "^4.23.11",
-    "typescript": "^7.0.2",
-    "vite": "8.2.4",
-    "wrangler": "^4.114.0"
+    "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^31.3.0",
+    "playwright": "^1.66.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "8.4.4",
+    "wrangler": "^4.176.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "^8.23.4"
+    }
   }
 }

@@ -135,6 +135,7 @@ export function App() {
         : 'Setup'
 
   function updateDraft(patch: Partial<ByokProfile>) {
+    if (patch.provider !== undefined || patch.apiKey !== undefined || patch.baseUrl !== undefined) setFetchState('idle')
     setDraft((current) => ({ ...current, ...patch }))
   }
 
@@ -217,6 +218,7 @@ export function App() {
 
   function selectProfile(profile: ByokProfile) {
     setWorkspaceView(profileCanRun(profile) ? 'chat' : 'test')
+    setFetchState('idle')
     setDraft(profile)
     setKeyStorage(profile.encryptedApiKey ? 'passphrase' : 'browser')
     setPassphrase('')
@@ -237,6 +239,7 @@ export function App() {
     setWorkspaceView('test')
     const profile = cloneProfile(provider)
     const thread = createThread(profile.id)
+    setFetchState('idle')
     setDraft(profile)
     setKeyStorage('browser')
     setPassphrase('')
@@ -473,7 +476,7 @@ export function App() {
 
   async function startTestedWorkspace() {
     if (selectedMode === 'chat' && !providerTest.hasCurrentSuccess()) return
-    if (!selectedMode) return
+    if (!selectedMode || !draft.apiKey.trim() || !draft.baseUrl.trim()) return
     const candidate = draft
     const saved = await saveDraft(candidate, { status: '', expected: candidate })
     if (!saved || !sameTestConnection(currentDraftRef.current, candidate)) return
