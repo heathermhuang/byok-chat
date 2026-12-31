@@ -278,3 +278,32 @@ test('the isolated bridge suppresses queued Google transports after withdrawal a
   await attempt()
   assert.deepEqual(network, ['beacon', 'fetch'])
 })
+
+test('changing the opt-out cannot count an already reported milestone twice in one tab', async t => {
+  const { recordMilestone } = await import('../src/lib/privacy.ts')
+  const session = new MemoryStorage()
+  session.removeItem = key => session.values.delete(key)
+  const values = {
+    location: { hostname: 'staging.byok.chat' }, window: {},
+    localStorage: new MemoryStorage(), sessionStorage: session,
+  }
+  for (const [key, value] of Object.entries(values)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { value, configurable: true })
+    t.after(() => {
+      if (saved) Object.defineProperty(globalThis, key, saved)
+      else delete globalThis[key]
+    })
+  }
+  const network = t.mock.method(globalThis, 'fetch', async () => new Response())
+  recordMilestone('first_probe')
+  saveConsentPreferences(false)
+  await applyAnalyticsConsent(false)
+  recordMilestone('first_reply')
+  assert.equal(network.mock.callCount(), 1)
+  saveConsentPreferences(true)
+  await applyAnalyticsConsent(true)
+  recordMilestone('first_probe')
+  recordMilestone('first_reply')
+  assert.deepEqual(network.mock.calls.map(call => call.arguments[1].headers['x-byok-milestone']), ['first_probe', 'first_reply'])
+})

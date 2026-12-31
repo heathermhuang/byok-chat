@@ -211,12 +211,7 @@ export async function applyAnalyticsConsent(analyticsAllowed: boolean) {
   if (typeof window === 'undefined') return
   if (readConsentPreferences()?.analytics === false && !sharedOptOut()) setSharedOptOut(true)
   analyticsAllowed = analyticsAllowed && analyticsAllowedByChoice() && !privacySignal()
-  if (!analyticsAllowed) {
-    try {
-      sessionStorage.removeItem('byok.chat.session.first_probe')
-      sessionStorage.removeItem('byok.chat.session.first_reply')
-    } catch { /* Storage may be blocked. */ }
-  }
+  // Retain previously reported tab flags so re-enabling cannot double count.
   if (!analyticsIsConfigured()) return
   const revision = ++consentRevision
 
