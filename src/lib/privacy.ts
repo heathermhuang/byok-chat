@@ -34,9 +34,29 @@ function isValidMeasurementId(value: string) {
 
 export function analyticsIsConfigured() {
   const hostname = globalThis.location?.hostname || ''
-  return isValidMeasurementId(GA_MEASUREMENT_ID) && (
-    Boolean(ENV_GA_MEASUREMENT_ID) || PRODUCTION_ANALYTICS_HOSTS.has(hostname)
-  )
+  return allowMeasurement(hostname, GA_MEASUREMENT_ID)
+}
+
+export function allowMeasurement(host: string, id: string) {
+  if (!isValidMeasurementId(id) || host === 'staging.byok.chat') return false
+  return id.toUpperCase() !== PRODUCTION_GA_MEASUREMENT_ID || PRODUCTION_ANALYTICS_HOSTS.has(host)
+}
+
+// Same-origin counters only. No identifier, body, referrer, profile or model is sent.
+export function recordMilestone(milestone: 'first_reply' | 'first_probe') {
+  const key = 'byok.chat.session.' + milestone
+  try {
+    if (!['byok.chat', 'www.byok.chat', 'staging.byok.chat'].includes(location.hostname) ||
+      readConsentPreferences()?.analytics === false || navigator.doNotTrack === '1' ||
+      (navigator as Navigator & {globalPrivacyControl?: boolean}).globalPrivacyControl || sessionStorage.getItem(key)) return
+    sessionStorage.setItem(key, '1')
+    void fetch('/api/activation', {
+      method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
+      headers: { 'x-byok-milestone': milestone }, keepalive: true,
+    }).catch(() => undefined)
+  } catch {
+    // Missing session storage must never interrupt a provider operation.
+  }
 }
 
 export function readConsentPreferences(): ConsentPreferences | null {
@@ -147,6 +167,12 @@ function loadGoogleTag() {
 
 export async function applyAnalyticsConsent(analyticsAllowed: boolean) {
   if (typeof window === 'undefined') return
+  if (!analyticsAllowed) {
+    try {
+      sessionStorage.removeItem('byok.chat.session.first_probe')
+      sessionStorage.removeItem('byok.chat.session.first_reply')
+    } catch { /* Storage may be blocked. */ }
+  }
   if (!analyticsIsConfigured()) return
   const revision = ++consentRevision
 

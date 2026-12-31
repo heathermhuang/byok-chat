@@ -196,3 +196,12 @@ test('an expired explicit analytics refusal stays off after the automatic defaul
     else globalThis.localStorage = original
   }
 })
+
+test('staging blocks analytics even if the official property was explicitly configured',async()=>{
+  const {allowMeasurement}=await import('../src/lib/privacy.ts')
+  assert.equal(allowMeasurement('staging.byok.chat','G-GJRR7KP2G1'),false)
+  assert.equal(allowMeasurement('staging.byok.chat','G-OTHER123'),false)
+  assert.equal(allowMeasurement('localhost','g-gjrr7kp2g1'),false)
+  assert.equal(allowMeasurement('www.byok.chat','G-GJRR7KP2G1'),true)
+  assert.equal(allowMeasurement('independent.example','G-OTHER123'),true)
+})

@@ -1,3 +1,4 @@
+import { recordMilestone } from '../lib/privacy'
 import {
   ActionBarPrimitive,
   AttachmentPrimitive,
@@ -50,7 +51,7 @@ import {
   Paperclip,
   Trash2,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -66,7 +67,7 @@ import {
   SEEDANCE_RATIO_OPTIONS,
 } from '../lib/generation-options'
 import { isSeedanceModelId } from '../lib/seedance'
-import { checkMediaJob, diagnoseProvider, generateMedia, sendChat, type ChatToolSettings, type DiagnosticsResult, type GeneratedMediaAttachment, type MediaMode } from '../lib/api'
+import { downloadVideo, checkMediaJob, diagnoseProvider, generateMedia, sendChat, type ChatToolSettings, type DiagnosticsResult, type GeneratedMediaAttachment, type MediaMode } from '../lib/api'
 import { createVideoJobMonitor, pendingVideoText } from '../lib/video-jobs'
 import { capabilityLabel, getEffectiveModelCapabilities, getUnsupportedModelReason } from '../lib/model-utils'
 import type { ByokProfile } from '../lib/profiles'
@@ -254,9 +255,45 @@ function ImagePart({ image, filename }: ImageMessagePartProps) {
   )
 }
 
+const VideoProfile = createContext<ByokProfile | null>(null)
+
+function ProviderVideo({ id }: { id: string }) {
+  const profile = useContext(VideoProfile)
+  const [load, setLoad] = useState(false)
+  const [url, setUrl] = useState('')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!load || !profile) return
+    const controller = new AbortController()
+    let objectUrl = ''
+    void downloadVideo(profile, id, controller.signal).then(blob => {
+      if (!controller.signal.aborted) {
+        objectUrl = URL.createObjectURL(blob)
+        setUrl(objectUrl)
+      }
+    }).catch(reason => {
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : 'Could not download video.')
+        setLoad(false)
+      }
+    })
+    return () => {
+      controller.abort()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      setUrl('')
+    }
+  }, [load, id, profile])
+  return <figure className="media-asset aui-media-asset">
+    {url ? <><video controls src={url} /><figcaption><a href={url} download="generated-video.mp4">Download video</a></figcaption></>
+      : <button className="button secondary" type="button" disabled={!profile || load} onClick={() => { setError(''); setLoad(true) }}>{load ? 'Loading video…' : 'Load video'}</button>}
+    {error ? <span role="alert">{error}</span> : null}
+  </figure>
+}
+
 function MediaDataPart({ name, data }: DataMessagePartProps) {
   if (name !== 'media-attachment' || !data || typeof data !== 'object') return null
   const attachment = data as GeneratedMediaAttachment
+  if (attachment.contentId) return <ProviderVideo id={attachment.contentId} />
   return (
     <figure className="media-asset aui-media-asset">
       {attachment.kind === 'image' ? <img alt={attachment.name} src={attachment.url} /> : <video controls src={attachment.url} />}
@@ -663,6 +700,7 @@ export function ByokAssistant({
               }
             : message
         )))
+        if (latestThreadRef.current.messages.some(item => item.id === options.assistantId && item.text.trim())) recordMilestone('first_reply')
       } else {
         const mediaPrompt = options.variation ? `${options.promptText}\n\nCreate a distinct variation with a different composition.` : options.promptText
         const result = await generateMedia(profile, options.runMode, mediaPrompt, options.inputAttachments)
@@ -1079,6 +1117,7 @@ export function ByokAssistant({
       </header>
 
       <div className="workspace-body">
+        <VideoProfile.Provider value={thread.profileId === profile.id ? profile : null}>
         <AssistantRuntimeProvider runtime={runtime}>
           <ThreadPrimitive.Root className="thread-root custom-thread">
             <ThreadPrimitive.Viewport className="thread-viewport" autoScroll turnAnchor="bottom">
@@ -1172,6 +1211,7 @@ export function ByokAssistant({
             </ThreadPrimitive.Viewport>
           </ThreadPrimitive.Root>
         </AssistantRuntimeProvider>
+        </VideoProfile.Provider>
 
         {activePanel === 'tools' ? (
           <ToolPanel

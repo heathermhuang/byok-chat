@@ -1,3 +1,5 @@
+import { parseModelList } from './lib/model-utils.ts'
+import { advice, failureReason, Outcome, ProviderError, type Failure } from './lib/outcomes.ts'
 import { handleAgentDiscovery, withDiscoveryHeaders } from './agent-discovery.ts'
 import { buildSeedancePayload, isSeedanceModelId } from './lib/seedance.ts'
 import {
@@ -25,6 +27,7 @@ type RuntimeEnv = Env & {
 type MediaMode = 'image_generation' | 'video_generation'
 
 type GeneratedMediaAttachment = {
+  contentId?: string
   kind: 'image' | 'video'
   url: string
   mediaType: string
@@ -87,7 +90,7 @@ async function enforceApiRateLimit(request: Request, env: RuntimeEnv): Promise<R
   const url = new URL(request.url)
   if (!url.pathname.startsWith('/api/')) return null
 
-  const isStatusPoll = url.pathname === '/api/media/status'
+  const isStatusPoll = url.pathname === '/api/media/status' || url.pathname === '/api/activation'
   const limiter = isStatusPoll ? env.STATUS_RATE_LIMITER : env.API_RATE_LIMITER
   if (!limiter) return null
 
@@ -125,6 +128,7 @@ function normalizeBaseUrl(input: unknown): string {
   if (url.protocol !== 'https:') {
     throw new Error('baseUrl must use https to protect API keys in transit')
   }
+  if (url.search || url.hash) throw new Error('Use a base URL without a query or fragment.')
   if (url.username || url.password) {
     throw new Error('baseUrl must not contain embedded credentials')
   }
@@ -144,6 +148,10 @@ function buildApiBaseUrl(baseUrl: string, providerId?: string): string {
   const normalized = normalizeBaseUrl(baseUrl)
   const provider = getProviderPreset(providerId)
   if (!provider.appendV1ForBareBase) return normalized
+  // A pasted operation URL must never gain a second /v1/... suffix.
+  if (/\/(?:chat\/completions|models|images\/(?:generations|edits)|videos\/generations)$/i.test(normalized)) {
+    throw new Error('Enter the API base URL only. Remove the operation path after the version.')
+  }
   if (/\/v\d+[a-z]*(?:\/openai)?$/i.test(normalized)) return normalized
   return `${normalized}/v1`
 }
@@ -193,6 +201,7 @@ const MAX_ATTACHMENT_BODY_BYTES = 32 * 1024 * 1024
 class RequestTooLargeError extends Error {}
 
 function requestError(error: unknown, fallback: string): Response {
+  if (error instanceof ProviderError) return json({ error: { code: error.code, message: error.message } }, error.status)
   const tooLarge = error instanceof RequestTooLargeError
   return json({ error: {
     ...(tooLarge ? { code: 'request_too_large' } : {}),
@@ -237,7 +246,14 @@ async function fetchWithoutRedirects(
   input: string,
   init: RequestInit = {},
 ): Promise<Response> {
-  const response = await upstreamFetch(input, { ...init, redirect: 'manual' })
+  let response: Response
+  try {
+    response = await upstreamFetch(input, { ...init, redirect: 'manual' })
+  } catch (error) {
+    if (init.signal?.aborted) throw new ProviderError('timeout', 504)
+    if (error instanceof TypeError) throw new ProviderError('network')
+    throw error
+  }
   if (response.status >= 300 && response.status < 400) {
     await response.body?.cancel().catch(() => undefined)
     throw new Error('Upstream redirects are not allowed.')
@@ -245,34 +261,44 @@ async function fetchWithoutRedirects(
   return response
 }
 
-async function handleModels(request: Request, env: RuntimeEnv): Promise<Response> {
-  const body = await readBody<{ provider?: string; baseUrl?: string; apiKey?: string }>(request)
-  if (!body.apiKey?.trim()) return json({ error: { message: 'apiKey is required' } }, 400)
-  const provider = getProviderPreset(body.provider)
-  const endpoint = buildEndpoint(body.baseUrl || '', provider.id, 'models')
-  const upstreamFetch = env.UPSTREAM_FETCH || fetch
-  const upstream = await fetchWithoutRedirects(upstreamFetch, endpoint, {
-    headers: {
-      ...(provider.apiFormat === 'anthropic-messages'
-        ? {
-            'x-api-key': body.apiKey.trim(),
-            'anthropic-version': '2023-06-01',
-          }
-        : { authorization: `Bearer ${body.apiKey.trim()}` }),
-      accept: 'application/json',
-      'http-referer': 'https://byok.chat',
-      'x-title': 'Byok Chat',
-      'user-agent': 'Byok-Chat/0.1',
-    },
+async function catalog(env: RuntimeEnv, providerId: string | undefined, baseUrl: string, apiKey: string) {
+  const provider = getProviderPreset(providerId)
+  const endpoint = buildEndpoint(baseUrl, provider.id, 'models')
+  // Only the public OpenRouter catalog is available without a user credential.
+  if (!apiKey && (provider.id !== 'openrouter' || endpoint !== 'https://openrouter.ai/api/v1/models')) {
+    throw new ProviderError('invalid_configuration', 400, 'apiKey is required')
+  }
+  const headers = new Headers({ accept: 'application/json', 'user-agent': 'Byok-Chat/0.1', 'http-referer': 'https://byok.chat', 'x-title': 'Byok Chat' })
+  if (provider.apiFormat === 'anthropic-messages') {
+    headers.set('x-api-key', apiKey)
+    headers.set('anthropic-version', '2023-06-01')
+  } else if (apiKey) headers.set('authorization', 'Bearer ' + apiKey)
+  const upstream = await fetchWithoutRedirects(runtimeFetch(env), endpoint, { headers, signal: AbortSignal.timeout(15_000) })
+  const { text, truncated } = await readTextLimit(upstream, upstream.ok ? 8_000_000 : 12_000)
+  const payload = tryJson(text)
+  const raw = objectValue(payload)
+  if (!upstream.ok || raw?.error) {
+    const reason = failureReason(upstream.status, upstreamErrorMessage(upstream.status, text))
+    throw new ProviderError(reason, upstream.ok ? 502 : upstream.status, advice[reason] + ' You can enter a model ID manually and test it directly.')
+  }
+  if (truncated) throw new ProviderError('response_too_large')
+  if (!Array.isArray(payload) && !Array.isArray(raw?.data) && !Array.isArray(raw?.models)) throw new ProviderError('invalid_response')
+  // Avoid persisting multi-megabyte model cards in every saved browser profile.
+  return parseModelList(payload).map(({ id, name, ownedBy, contextLength, raw }) => {
+    const architecture = objectValue(objectValue(raw)?.architecture)
+    return { id, name, owned_by: ownedBy, context_length: contextLength,
+      architecture: architecture && { input_modalities: architecture.input_modalities,
+        output_modalities: architecture.output_modalities, modality: architecture.modality } }
   })
-  const { text } = await readTextLimit(upstream, 1_000_000)
-  return withSecurityHeaders(new Response(text, {
-    status: upstream.status,
-    headers: {
-      'content-type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-    },
-  }))
+}
+
+async function handleModels(request: Request, env: RuntimeEnv, outcome: Outcome): Promise<Response> {
+  const body = await readBody<{ provider?: string; baseUrl?: string; apiKey?: string }>(request)
+  outcome.select(body.provider)
+  if (!body.apiKey?.trim() && body.provider !== 'openrouter') return json({ error: { message: 'apiKey is required' } }, 400)
+  const data = await catalog(env, body.provider, body.baseUrl || '', body.apiKey?.trim() || '')
+  if (!data.length) outcome.result = 'empty_catalog'
+  return json({ data })
 }
 
 async function readTextLimit(response: Response, limit: number): Promise<{ text: string; truncated: boolean }> {
@@ -463,6 +489,20 @@ function buildMediaPayload(mode: MediaMode, model: string, prompt: string, provi
   if (mode === 'video_generation' && isSeedanceModelId(model)) {
     return { payload: buildSeedancePayload(model, prompt, params, attachments.map((item) => item.dataUrl)), upstreamModel: model }
   }
+  if (providerId === 'openrouter' && mode === 'image_generation') {
+    return { upstreamModel: model, payload: {
+      model, prompt, ...buildImageGenerationOptions(params),
+      ...(attachments.length ? { input_references: attachments.map(a => ({ type: 'image_url', image_url: { url: a.dataUrl } })) } : {}),
+    } }
+  }
+  if (providerId === 'openrouter' && mode === 'video_generation') {
+    const video = normalizeGenerationParams(params).video
+    return { upstreamModel: model, payload: {
+      model, prompt, ...(video?.seconds ? { duration: Number(video.seconds) } : {}),
+      ...(video?.size ? { size: video.size } : {}),
+      ...(attachments.length ? { frame_images: attachments.map(a => ({ type: 'image_url', frame_type: 'first_frame', image_url: { url: a.dataUrl } })) } : {}),
+    } }
+  }
   const usesGrok = mediaProviderUsesGrok(providerId, model)
   const upstreamModel = usesGrok ? normalizeGrokPromptMediaModel(mode, model) : model
   const inputImage = attachments.find((attachment) => attachment.mediaType.startsWith('image/'))
@@ -589,6 +629,7 @@ function normalizeMediaPayload(options: {
     const raw = objectValue(value)
     if (!raw) return
     if (raw.item) visit(raw.item)
+    if (raw.message && typeof raw.message === 'object') visit(raw.message)
     if (raw.response) visit(raw.response)
     if (raw.error) {
       const error = objectValue(raw.error)
@@ -608,7 +649,7 @@ function normalizeMediaPayload(options: {
       addUniqueAttachment(attachments, seen, mode, raw.url || raw.video_url || raw.download_url || raw.result || raw.b64_json || raw.base64 || raw)
     }
 
-    for (const key of ['data', 'output', 'content', 'video', 'videos']) {
+    for (const key of ['data', 'output', 'content', 'video', 'videos', 'choices', 'images']) {
       const child = raw[key]
       if (Array.isArray(child)) {
         for (const item of child) visit(item)
@@ -746,14 +787,15 @@ async function pollVideoResult(env: RuntimeEnv, baseUrl: string, apiKey: string,
     .split(',')
     .map((value) => Number(value.trim()))
     .filter((value) => Number.isFinite(value) && value >= 0)
-  const delays = isSeedanceModelId(model) ? [0] : configuredDelays.length ? configuredDelays : [0, 1_000, 2_000, 4_000, 8_000, 12_000]
+  const delays = isSeedanceModelId(model) || !configuredDelays.length ? [0] : configuredDelays
   let latest: NormalizedMediaResult | undefined
   for (const delay of delays) {
     if (delay > 0) await sleep(delay)
     const statusResult = await getUpstreamVideoStatus(env, baseUrl, apiKey, providerId, requestId, model)
     if (!statusResult.upstream.ok) {
-      throw new Error(upstreamErrorMessage(statusResult.upstream.status, statusResult.text, 'Video status request failed'))
+      throw new ProviderError(failureReason(statusResult.upstream.status, statusResult.text))
     }
+    if (statusResult.truncated) throw new ProviderError('response_too_large')
     latest = normalizeMediaPayload({
       mode: 'video_generation',
       model,
@@ -761,12 +803,8 @@ async function pollVideoResult(env: RuntimeEnv, baseUrl: string, apiKey: string,
       status: statusResult.upstream.status,
       requestId,
     })
+    validateMedia(latest, statusResult.text, providerId, requestId)
     if (latest.attachments.length) return latest
-    const status = extractVideoStatus(statusResult.text)
-    if (isTerminalVideoSuccess(status)) return latest
-    if (isTerminalVideoFailure(status)) {
-      throw new Error(latest.text || `Video generation ${status}.`)
-    }
   }
   return latest
 }
@@ -1469,28 +1507,23 @@ async function postChatJson(options: {
     })
   }
 
-  const { text } = await readTextLimit(upstream, 1_000_000)
+  const { text, truncated } = await readTextLimit(upstream, 1_000_000)
   const latencyMs = Date.now() - started
-  if (!upstream.ok) {
-    const message = scrubSensitiveText(upstreamErrorMessage(upstream.status, text, 'Chat request failed'))
-    return {
-      ok: false as const,
-      status: upstream.status,
-      latencyMs,
-      message,
-      diagnostic: diagnosticForStatus(upstream.status, message),
-    }
-  }
   const payload = tryJson(text)
-  if (nativeResponses && objectValue(payload)?.status !== 'completed') {
-    const responseError = objectValue(objectValue(payload)?.error)
-    const message = scrubSensitiveText(stringValue(responseError?.message) || 'ChatGPT Web Responses request failed')
+  const raw = objectValue(payload)
+  const miniStatus = objectValue(raw?.base_resp)?.status_code
+  const rejected = raw?.error || (typeof miniStatus === 'number' && miniStatus !== 0)
+  const incomplete = nativeResponses && raw?.status !== 'completed'
+  const answer = raw ? textFromProviderPayload(payload) : ''
+  if (!upstream.ok || rejected || incomplete || truncated || !answer.trim()) {
+    const status = upstream.ok ? 502 : upstream.status
+    const message = scrubSensitiveText(upstreamErrorMessage(status, text, 'Chat request failed'))
+    const code: Failure = !upstream.ok || rejected ? failureReason(status, message)
+      : truncated ? 'response_too_large' : 'invalid_response'
     return {
-      ok: false as const,
-      status: 502,
-      latencyMs,
-      message,
-      diagnostic: diagnosticForStatus(502, message),
+      ok: false as const, status, upstreamStatus: upstream.status, latencyMs, code,
+      message: code === 'invalid_response' || code === 'response_too_large' ? advice[code] : message,
+      diagnostic: diagnosticForStatus(status, message),
     }
   }
   return {
@@ -1498,18 +1531,19 @@ async function postChatJson(options: {
     status: upstream.status,
     latencyMs,
     payload,
-    text: textFromProviderPayload(payload) || text.slice(0, 12_000),
+    text: answer,
     usage: extractUsage(payload),
   }
 }
 
-async function handleChatJson(request: Request, env: RuntimeEnv): Promise<Response> {
+async function handleChatJson(request: Request, env: RuntimeEnv, outcome: Outcome): Promise<Response> {
   const body = await readBody<{
     profile?: ChatJsonProfile
     messages?: ChatJsonMessage[]
     tools?: ChatJsonTools
   }>(request, MAX_ATTACHMENT_BODY_BYTES)
   const profile = body.profile || {}
+  outcome.select(profile.provider)
   const provider = getProviderPreset(profile.provider)
   const baseUrl = profile.baseUrl || ''
   const apiKey = profile.apiKey || ''
@@ -1540,8 +1574,10 @@ async function handleChatJson(request: Request, env: RuntimeEnv): Promise<Respon
     generationParams: profile.generationParams,
   })
 
+  outcome.upstreamStatus = result.ok ? result.status : result.upstreamStatus
   if (!result.ok) {
-    return json({ error: { message: result.message }, diagnostic: result.diagnostic }, result.status >= 500 ? 502 : 400)
+    outcome.result = result.code
+    return json({ error: { code: result.code, message: result.message }, diagnostic: result.diagnostic }, result.status >= 500 ? 502 : 400)
   }
 
   return json({
@@ -1558,7 +1594,24 @@ async function handleChatJson(request: Request, env: RuntimeEnv): Promise<Respon
   })
 }
 
-async function handleMedia(request: Request, env: RuntimeEnv): Promise<Response> {
+function validateMedia(result: NormalizedMediaResult, text: string, provider?: string, id?: string) {
+  const status = extractVideoStatus(text)
+  if (isTerminalVideoFailure(status)) throw new ProviderError('job_failed')
+  if (objectValue(tryJson(text))?.error) throw new ProviderError(failureReason(502, text))
+  if (result.attachments.length) return
+  if (result.mode === 'video_generation') {
+    // OpenAI returns metadata on completion. Never put a bearer key in a playback URL.
+    const contentId = id || extractVideoRequestID(text)
+    if ((provider === 'openai' || provider === 'openrouter') && isTerminalVideoSuccess(status) && contentId) {
+      result.attachments.push({ kind:'video', name:'generated-video.mp4', mediaType:'video/mp4', url:'', contentId })
+      return
+    }
+    if (result.pendingJob && (status || extractVideoRequestID(text))) return
+  }
+  throw new ProviderError('invalid_response')
+}
+
+async function handleMedia(request: Request, env: RuntimeEnv, outcome: Outcome): Promise<Response> {
   const body = await readBody<{
     baseUrl?: string
     apiKey?: string
@@ -1569,6 +1622,7 @@ async function handleMedia(request: Request, env: RuntimeEnv): Promise<Response>
     generationParams?: GenerationParams
     attachments?: unknown[]
   }>(request, MAX_ATTACHMENT_BODY_BYTES)
+  outcome.select(body.provider)
   const baseUrl = body.baseUrl || ''
   const apiKey = body.apiKey || ''
   const model = stringValue(body.model)
@@ -1589,12 +1643,16 @@ async function handleMedia(request: Request, env: RuntimeEnv): Promise<Response>
     return json({ error: { message: 'Image and video generation currently accept image attachments. Use Chat mode to analyze PDFs, documents, audio, or video.' } }, 400)
   }
   const provider = getProviderPreset(body.provider)
-  const primaryKind = mode === 'image_generation' ? 'images' : 'videos'
+  outcome.media = mode === 'image_generation' ? 'image' : 'video'
   const seedanceVideo = mode === 'video_generation' && isSeedanceModelId(model)
+  if (mode === 'video_generation' && attachments.length > 1 && !seedanceVideo) {
+    throw new ProviderError('invalid_configuration', 400, 'Choose one first-frame image for this video.')
+  }
+  const primaryKind = mode === 'image_generation' ? 'images' : 'videos'
   const generationParams = seedanceVideo ? body.generationParams : normalizeGenerationParams(body.generationParams)
   const { payload: builtPayload, upstreamModel } = buildMediaPayload(mode, model, prompt, provider.id, generationParams, attachments)
   const inputImage = attachments[0]
-  const primaryPayload = inputImage && !seedanceVideo
+  const primaryPayload = inputImage && !seedanceVideo && provider.id !== 'openrouter'
     ? mode === 'image_generation' && provider.id === 'openai'
       ? {
           ...(objectValue(builtPayload) || {}),
@@ -1606,45 +1664,60 @@ async function handleMedia(request: Request, env: RuntimeEnv): Promise<Response>
 
   const primary = await postUpstreamMedia(env, baseUrl, apiKey, provider.id, primaryKind, primaryPayload, {
     ...(seedanceVideo ? { endpoint: buildSeedanceEndpoint(baseUrl, provider.id) } : {}),
-    ...(mode === 'image_generation' && inputImage ? { endpoint: buildImageEditEndpoint(baseUrl, provider.id) } : {}),
+    ...(mode === 'image_generation' && inputImage && provider.id !== 'openrouter' ? { endpoint: buildImageEditEndpoint(baseUrl, provider.id) } : {}),
     ...(provider.id === 'openai' && inputImage && mode === 'video_generation'
       ? { attachments, attachmentField: 'input_reference' }
       : {}),
   })
+  outcome.upstreamStatus = primary.upstream.status
   if (primary.upstream.ok) {
+    if (primary.truncated) throw new ProviderError('response_too_large')
     const normalized = normalizeMediaPayload({
       mode,
       model,
       text: primary.text,
       status: primary.upstream.status,
     })
-    // Persist the accepted Seedance job immediately. Status checks never replay its POST.
-    if (mode === 'video_generation' && !seedanceVideo && !normalized.attachments.length) {
-      const requestID = extractVideoRequestID(primary.text)
-      if (requestID) {
-        const polled = await pollVideoResult(env, baseUrl, apiKey, provider.id, requestID, model)
-        if (polled) return json(prependMediaNotice(polled, notice))
+    validateMedia(normalized, primary.text, provider.id)
+    if (normalized.pendingJob) {
+      outcome.result = 'pending'
+      // If the immediate read fails, the accepted job must still reach the browser.
+      // Only the status GET may be retried, never the paid generation.
+      if (!seedanceVideo) {
+        try {
+          const polled = await pollVideoResult(env, baseUrl, apiKey, provider.id, normalized.pendingJob.requestId, model)
+          if (polled) {
+            outcome.result = polled.pendingJob ? 'pending' : 'success'
+            return json(prependMediaNotice(polled, notice))
+          }
+        } catch (error) {
+          if (error instanceof ProviderError && error.code === 'job_failed') throw error
+          outcome.result = 'poll_deferred'
+        }
       }
     }
     return json(prependMediaNotice(normalized, notice))
   }
 
   const primaryMessage = scrubSensitiveText(upstreamErrorMessage(primary.upstream.status, primary.text))
+  outcome.result = failureReason(primary.upstream.status, primaryMessage)
   if (isGroupMediaDisabledMessage(primaryMessage)) {
     return json({ error: { message: groupMediaDisabledMessage(primaryMessage, mode) } }, 400)
   }
 
-  return json({ error: { message: primaryMessage } }, 502)
+  return json({ error: { code: outcome.result, message: primaryMessage } }, 502)
 }
 
-async function handleMediaStatus(request: Request, env: RuntimeEnv): Promise<Response> {
+async function handleMediaStatus(request: Request, env: RuntimeEnv, outcome: Outcome): Promise<Response> {
   const body = await readBody<{
     baseUrl?: string
     apiKey?: string
     model?: string
+    content?: boolean
     requestId?: string
     provider?: string
   }>(request)
+  outcome.select(body.provider)
   const baseUrl = body.baseUrl || ''
   const apiKey = body.apiKey || ''
   const model = stringValue(body.model)
@@ -1655,43 +1728,33 @@ async function handleMediaStatus(request: Request, env: RuntimeEnv): Promise<Res
   }
 
   const provider = getProviderPreset(body.provider)
+  outcome.media = 'video'
+  if (body.content === true) {
+    outcome.media = 'download'
+    if (!['openai', 'openrouter'].includes(provider.id) || !/^[a-zA-Z0-9_-]{1,200}$/.test(requestId)) {
+      throw new ProviderError('invalid_configuration', 400)
+    }
+    const url = buildVideoStatusEndpoint(baseUrl, provider.id, requestId, model) + (provider.id === 'openrouter' ? '/content?index=0' : '/content')
+    const file = await fetchWithoutRedirects(runtimeFetch(env), url, {
+      method: 'GET', headers: { authorization: 'Bearer ' + apiKey.trim(), accept: 'video/mp4' },
+    })
+    outcome.upstreamStatus = file.status
+    if (!file.ok || !file.body || !/^video\/mp4(?:;|$)/i.test(file.headers.get('content-type') || '')) {
+      await file.body?.cancel()
+      throw new ProviderError(file.ok ? 'invalid_response' : failureReason(file.status))
+    }
+    return withSecurityHeaders(new Response(file.body, { headers: { 'content-type': 'video/mp4', 'cache-control': 'no-store' } }))
+  }
   const result = await pollVideoResult(env, baseUrl, apiKey, provider.id, requestId, model)
-  if (result) return json(result)
-
-  return json({
-    mode: 'video_generation',
-    model,
-    text: `Status: pending\n\nRequest ID: ${requestId}`,
-    attachments: [],
-    pendingJob: {
-      mode: 'video_generation',
-      requestId,
-      model,
-      status: 'pending',
-      updatedAt: new Date().toISOString(),
-    },
-    upstreamStatus: 202,
-    fallbackUsed: false,
-  })
+  if (!result) throw new ProviderError('invalid_response')
+  outcome.result = result.pendingJob ? 'pending' : 'success'
+  return json(result)
 }
 
-function modelIdsFromPayload(payload: unknown): string[] {
-  const raw = objectValue(payload)
-  const candidates = Array.isArray(raw?.data)
-    ? raw.data
-    : Array.isArray(raw?.models)
-      ? raw.models
-      : Array.isArray(payload)
-        ? payload
-        : []
-  return candidates.map((item) => {
-    const model = objectValue(item)
-    return stringValue(model?.id) || stringValue(model?.name)
-  }).filter(Boolean)
-}
-
-async function handleDiagnostics(request: Request, env: RuntimeEnv): Promise<Response> {
+async function handleDiagnostics(request: Request, env: RuntimeEnv, outcome: Outcome): Promise<Response> {
   const body = await readBody<{ provider?: string; baseUrl?: string; apiKey?: string; model?: string }>(request)
+  outcome.select(body.provider)
+  outcome.result = 'invalid_configuration'
   const provider = getProviderPreset(body.provider)
   const checks: Array<{ label: string; status: 'ok' | 'warn' | 'error'; message: string }> = []
   const baseUrl = body.baseUrl || ''
@@ -1717,35 +1780,20 @@ async function handleDiagnostics(request: Request, env: RuntimeEnv): Promise<Res
   }
 
   if (!provider.paths.models) {
-    checks.push({ label: 'Models endpoint', status: 'warn', message: `${provider.label} is configured for manual model entry here.` })
+    outcome.catalog = 'manual'
+    checks.push({ label: 'Models endpoint', status: 'warn', message: 'Use a model ID from your provider.' })
   } else {
     try {
-    const upstream = await fetchWithoutRedirects(runtimeFetch(env), buildEndpoint(baseUrl, provider.id, 'models'), {
-      headers: {
-        ...(provider.apiFormat === 'anthropic-messages'
-          ? {
-              'x-api-key': apiKey.trim(),
-              'anthropic-version': '2023-06-01',
-            }
-          : { authorization: `Bearer ${apiKey.trim()}` }),
-        accept: 'application/json',
-        'user-agent': 'Byok-Chat/0.1',
-      },
-    })
-    if (upstream.ok) {
-      checks.push({ label: 'Models endpoint', status: 'ok', message: 'Provider model endpoint responded successfully.' })
-      const { text } = await readTextLimit(upstream, 500_000)
-      const ids = modelIdsFromPayload(tryJson(text))
-      if (ids.length && !ids.includes(model)) {
-        checks.push({ label: 'Selected model', status: 'warn', message: `Model ${model} was not found in the provider model list.` })
+      const models = await catalog(env, provider.id, baseUrl, apiKey.trim())
+      outcome.catalog = models.length ? 'success' : 'empty_catalog'
+      checks.push({ label: 'Models endpoint', status: models.length ? 'ok' : 'warn',
+        message: models.length ? 'Provider model list received.' : advice.empty_catalog })
+      if (models.length && !models.some(item => item.id === model)) {
+        checks.push({ label: 'Selected model', status: 'warn', message: 'The selected model was not in the list.' })
       }
-    } else {
-      const { text } = await readTextLimit(upstream, 12_000)
-      const message = scrubSensitiveText(upstreamErrorMessage(upstream.status, text, 'Model endpoint check failed'))
-      checks.push({ label: 'Models endpoint', status: upstream.status === 401 || upstream.status === 403 ? 'error' : 'warn', message: `${diagnosticForStatus(upstream.status, message)} ${message} (${upstream.status})` })
-    }
     } catch (error) {
-      checks.push({ label: 'Models endpoint', status: 'warn', message: error instanceof Error ? error.message : 'Could not reach model endpoint.' })
+      outcome.catalog = error instanceof ProviderError ? error.code : 'network'
+      checks.push({ label: 'Models endpoint', status: 'warn', message: advice[outcome.catalog] + ' Testing your selected model directly.' })
     }
   }
 
@@ -1760,13 +1808,16 @@ async function handleDiagnostics(request: Request, env: RuntimeEnv): Promise<Res
       system: 'Diagnostic probe. Reply with OK.',
       generationParams: { maxTokens: 8, temperature: 0 },
     })
+    outcome.upstreamStatus = probe.ok ? probe.status : probe.upstreamStatus
+    outcome.result = probe.ok ? 'success' : probe.code
     if (probe.ok) {
       checks.push({ label: 'Chat endpoint', status: 'ok', message: `Chat probe succeeded in ${probe.latencyMs}ms.` })
     } else {
-      checks.push({ label: 'Chat endpoint', status: probe.status === 401 || probe.status === 403 || probe.status === 404 ? 'error' : 'warn', message: `${probe.diagnostic} ${probe.message}` })
+      checks.push({ label: 'Chat endpoint', status: probe.status === 401 || probe.status === 403 || probe.status === 404 ? 'error' : 'warn', message: advice[probe.code] })
     }
   } catch (error) {
-    checks.push({ label: 'Chat endpoint', status: 'warn', message: error instanceof Error ? scrubSensitiveText(error.message) : 'Chat probe failed.' })
+    outcome.result = error instanceof ProviderError ? error.code : 'network'
+    checks.push({ label: 'Chat endpoint', status: 'warn', message: advice[outcome.result] })
   }
 
   checks.push({ label: 'Tools', status: provider.supportsTools ? 'ok' : 'warn', message: provider.supportsTools ? 'Tool payloads are supported by this preset.' : `${provider.label} tool calls are shown as unavailable in this app.` })
@@ -1789,6 +1840,27 @@ async function handleToolReadUrl(request: Request, env: RuntimeEnv): Promise<Res
   return json(await readPublicUrl(env, url, body.searchApiKey))
 }
 
+async function routeApi(url: URL, request: Request, env: RuntimeEnv, outcome: Outcome): Promise<Response> {
+  switch (url.pathname) {
+    case '/api/models': return handleModels(request, env, outcome)
+    case '/api/chat':
+    case '/api/chat-json': return handleChatJson(request, env, outcome)
+    case '/api/media': return handleMedia(request, env, outcome)
+    case '/api/media/status': return handleMediaStatus(request, env, outcome)
+    case '/api/diagnostics': return handleDiagnostics(request, env, outcome)
+    case '/api/tools/search': return handleToolSearch(request, env)
+    case '/api/tools/read-url': return handleToolReadUrl(request, env)
+    case '/api/activation': {
+      const milestone = request.headers.get('x-byok-milestone')
+      if (request.headers.get('origin') !== url.origin || request.body ||
+        (milestone !== 'first_probe' && milestone !== 'first_reply')) return json({ error: { message: 'Invalid milestone' } }, 400)
+      outcome.result = milestone
+      return withSecurityHeaders(new Response(null, {status: 204, headers: { 'cache-control': 'no-store' }}))
+    }
+    default: return json({ error: { message: 'Not found' } }, 404)
+  }
+}
+
 export default {
   async fetch(request: Request, env: RuntimeEnv): Promise<Response> {
     const url = new URL(request.url)
@@ -1801,64 +1873,18 @@ export default {
     }
     const discovery = await handleAgentDiscovery(request)
     if (discovery) return withSecurityHeaders(withDiscoveryHeaders(discovery, request))
-    const rateLimited = await enforceApiRateLimit(request, env)
-    if (rateLimited) return rateLimited
-
-    if (url.pathname === '/api/models' && request.method === 'POST') {
+    if (request.method === 'POST' && url.pathname.startsWith('/api/')) {
+      const start = Date.now()
+      const outcome = new Outcome()
+      let response: Response
       try {
-        return await handleModels(request, env)
+        response = await enforceApiRateLimit(request, env) ?? await routeApi(url, request, env, outcome)
       } catch (error) {
-        return requestError(error, 'Failed to fetch models')
+        if (error instanceof ProviderError) outcome.result = error.code
+        response = requestError(error, 'Request failed')
       }
-    }
-    if (url.pathname === '/api/chat' && request.method === 'POST') {
-      try {
-        return await handleChatJson(request, env)
-      } catch (error) {
-        return requestError(error, 'Chat request failed')
-      }
-    }
-    if (url.pathname === '/api/chat-json' && request.method === 'POST') {
-      try {
-        return await handleChatJson(request, env)
-      } catch (error) {
-        return requestError(error, 'Chat request failed')
-      }
-    }
-    if (url.pathname === '/api/media' && request.method === 'POST') {
-      try {
-        return await handleMedia(request, env)
-      } catch (error) {
-        return requestError(error, 'Media request failed')
-      }
-    }
-    if (url.pathname === '/api/media/status' && request.method === 'POST') {
-      try {
-        return await handleMediaStatus(request, env)
-      } catch (error) {
-        return requestError(error, 'Video status check failed')
-      }
-    }
-    if (url.pathname === '/api/diagnostics' && request.method === 'POST') {
-      try {
-        return await handleDiagnostics(request, env)
-      } catch (error) {
-        return requestError(error, 'Diagnostics failed')
-      }
-    }
-    if (url.pathname === '/api/tools/search' && request.method === 'POST') {
-      try {
-        return await handleToolSearch(request, env)
-      } catch (error) {
-        return requestError(error, 'Tool search failed')
-      }
-    }
-    if (url.pathname === '/api/tools/read-url' && request.method === 'POST') {
-      try {
-        return await handleToolReadUrl(request, env)
-      } catch (error) {
-        return requestError(error, 'URL read failed')
-      }
+      outcome.report(url.pathname, response, start)
+      return response
     }
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
       return json({ error: { message: 'Not found' } }, 404)

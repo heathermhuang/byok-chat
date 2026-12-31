@@ -63,7 +63,7 @@ export function isLikelyImageGenerationModelId(modelId: unknown): boolean {
 export function isLikelyVideoGenerationModelId(modelId: unknown): boolean {
   const id = String(modelId || '').trim().toLowerCase()
   if (!id) return false
-  return isSeedanceModelId(id) || GROK_VIDEO_MODEL_IDS.has(id) || id.includes('video-generation') || /(^|[/:-])video(?:-|$)/.test(id)
+  return /^(?:openai\/)?sora-2(?:-|$)|^google\/veo-(?:2|3)(?:[.-]|$)/.test(id) || isSeedanceModelId(id) || GROK_VIDEO_MODEL_IDS.has(id) || id.includes('video-generation') || /(^|[/:-])video(?:-|$)/.test(id)
 }
 
 export function isLikelyChatCompletionModelId(modelId: unknown): boolean {
@@ -159,13 +159,15 @@ export function getUnsupportedModelReason(
 
 export function parseModelList(payload: unknown): ByokModel[] {
   const root = objectValue(payload)
-  const data = Array.isArray(root?.data) ? root.data : Array.isArray(payload) ? payload : []
+  const data = Array.isArray(root?.data) ? root.data : Array.isArray(root?.models) ? root.models : Array.isArray(payload) ? payload : []
   const models: ByokModel[] = []
+  const seen = new Set<string>()
   for (const item of data) {
-      const raw = objectValue(item)
+      const raw = objectValue(typeof item === 'string' ? { id: item } : item)
       if (!raw) continue
       const id = stringValue(raw.id) || stringValue(raw.name)
-      if (!id) continue
+      if (!id || seen.has(id)) continue
+      seen.add(id)
       const topProvider = objectValue(raw.top_provider) || {}
       models.push({
         id,

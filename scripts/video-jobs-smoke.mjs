@@ -7,7 +7,7 @@ assert.equal(new URL(base).hostname, 'staging.byok.chat', 'This regression smoke
 const out = process.env.BYOK_VIDEO_EVIDENCE || '/tmp/byok-video-job-evidence'
 await mkdir(out, { recursive: true })
 const proxy = process.env.BYOK_CHAT_PROXY || process.env.HTTPS_PROXY || process.env.ALL_PROXY
-const browser = await chromium.launch({ proxy: proxy ? { server: proxy } : undefined })
+const browser = await chromium.launch({ channel: process.env.BYOK_CHAT_BROWSER_CHANNEL || undefined, proxy: proxy ? { server: proxy } : undefined })
 const job = { mode: 'video_generation', requestId: 'fixture-saved-video', model: 'fixture-video', status: 'running' }
 const pending = { mode: job.mode, model: job.model, text: 'Running', pendingJob: job, attachments: [], upstreamStatus: 200 }
 const ready = { ...pending, text: 'Generated 1 video.', pendingJob: undefined, attachments: [{ kind: 'video', url: `${base}fixture-video.mp4`, name: 'video.mp4', mediaType: 'video/mp4' }] }

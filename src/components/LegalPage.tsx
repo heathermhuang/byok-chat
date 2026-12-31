@@ -46,7 +46,8 @@ function PrivacyPolicy() {
         <h2>3. Information we process</h2>
         <ul>
           <li><strong>Request data:</strong> prompts, relevant thread context, selected settings, attachments, provider endpoint, and API credentials used for the active request.</li>
-          <li><strong>Operational data:</strong> IP address, request time, route, response status, security signals, and similar delivery metadata processed by Cloudflare and short-lived service logs.</li>
+          <li><strong>Operational data:</strong> IP address, request time, route, response status, security signals, and similar delivery metadata processed by Cloudflare. Short-lived service logs count request outcomes, provider presets, elapsed time and failure categories. These counters exclude keys, custom endpoint URLs, model IDs, prompts and replies.</li>
+          <li><strong>First successful actions</strong> — unless you turn off analytics, this site counts the first successful key test and first chat reply in each tab session. These signals stay with this service and contain no account or conversation identifiers.</li>
           <li><strong>Automatic page-view analytics:</strong> page path without query parameters, page title, session statistics, approximate geography, and browser/device information. We do not send prompts, thread content, profile names, model IDs, API keys, form values, or custom user identifiers to Google Analytics.</li>
           <li><strong>Support data:</strong> information you choose to include when contacting us.</li>
         </ul>
@@ -170,6 +171,7 @@ function CookiePolicy() {
 
       <section>
         <h2>2. Automatic Google Analytics</h2>
+        <p>Two optional session storage flags prevent duplicate counts of the first successful key test and first reply per tab. The counts go only to this service. Turning off analytics stops these signals.</p>
         <p>Public page-view analytics starts automatically and the Google tag may set the following first-party cookies. Advertising storage, advertising user data, advertising personalisation, and Google Signals remain disabled.</p>
         <div className="legal-table-wrap">
           <table>

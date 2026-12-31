@@ -45,7 +45,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     supportsTools: true,
     defaultModel: 'openai/gpt-4o',
     modelPlaceholder: 'openai/gpt-4o',
-    paths: DEFAULT_OPENAI_COMPATIBLE_PATHS,
+    paths: { ...DEFAULT_OPENAI_COMPATIBLE_PATHS, videos: 'videos' },
   },
   {
     id: 'openai',

@@ -11,7 +11,7 @@ Browser workspace
      -> Jina or a configured search service when a tool is explicitly allowed
 
 Browser
-  -> Google Analytics only after analytics consent
+  -> Google Analytics on official production hosts unless opted out
 ```
 
 ## Sensitive data
@@ -49,7 +49,7 @@ The user-selected provider receives credentials and request content. Search and 
 - sanitized provider errors and `no-store` API responses;
 - CSP, HSTS, clickjacking protection, referrer policy, permissions policy, and MIME-sniffing protection;
 - local encryption and redacted profile exports;
-- consent-gated analytics that excludes query strings and workspace fields and cancels pending initialization after withdrawal; and
+- automatic public page analytics with opt-out, production isolation and no query strings or workspace fields; and
 - explicit per-image approval before Markdown images contact an external host. Generated media retains its normal preview behavior.
 
 ## Deployment requirements
@@ -59,7 +59,7 @@ The user-selected provider receives credentials and request content. Search and 
 - Keep provider paths allowlisted and credential-bearing redirects disabled.
 - Configure both rate-limit bindings on every public deployment.
 - Store Worker secrets with Cloudflare secret bindings, never `VITE_*` variables or committed configuration.
-- Keep analytics disabled unless a valid consent flow and accurate legal notice are present.
+- Self-hosters must evaluate the rules in their markets before enabling analytics. Keep public disclosures aligned with actual behavior. See [operational checks](OPERATIONS.md) for the allowed log fields.
 - Review Cloudflare logs and integrations so request bodies, authorization headers, and provider responses are not exported.
 
 Hostname checks cannot prove what every future DNS answer will be. Strict-public Worker routing and the prohibition on private-network bindings are therefore part of the SSRF boundary, not optional deployment preferences.

@@ -1,3 +1,4 @@
+import { recordMilestone } from '../lib/privacy'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { diagnoseProvider, type DiagnosticsResult } from '../lib/api'
 import { chatProbePassed, sameTestConnection, testConnection, type TestConnection } from '../lib/key-test'
@@ -30,7 +31,10 @@ export function useProviderTest(profile: ByokProfile) {
     setState({ connection, busy: true })
     try {
       const result = await diagnoseProvider(profile, request.signal)
-      if (controller.current === request && !request.signal.aborted && sameTestConnection(current.current, connection)) setState({ connection, busy: false, result })
+      if (controller.current === request && !request.signal.aborted && sameTestConnection(current.current, connection)) {
+        setState({ connection, busy: false, result })
+        if (chatProbePassed(result)) recordMilestone('first_probe')
+      }
     } catch (error) {
       if (controller.current === request && !request.signal.aborted && sameTestConnection(current.current, connection)) setState({ connection, busy: false, error: error instanceof Error ? error.message : 'Provider test failed. Try again.' })
     } finally {
