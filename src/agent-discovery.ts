@@ -100,7 +100,7 @@ export function openApi(origin: string) {
   const profile = objectSchema({ ...credentials, model: text, systemPrompt: text, defaultAssistantInstructions: { type: 'boolean' }, generationParams: { type: 'object' }, searchApiKey: { type: 'string', writeOnly: true } }, ['baseUrl', 'apiKey', 'model'])
   const message = objectSchema({ role: { enum: ['user', 'assistant', 'system'] }, content: text, attachments: { type: 'array', items: { type: 'object' } } }, ['role', 'content'])
   const routes: Array<[string, string, string, unknown]> = [
-    ['/api/models', 'listModels', 'Fetch provider models with a user-supplied key.', objectSchema(credentials, ['baseUrl', 'apiKey'])],
+    ['/api/models', 'listModels', 'Fetch models. A key is required except for the canonical public OpenRouter catalog.', { ...objectSchema(credentials, ['baseUrl']), anyOf: [{ required: ['apiKey'] }, { required: ['provider'], properties: { provider: { const: 'openrouter' }, baseUrl: { const: 'https://openrouter.ai/api/v1' } } }] }],
     ['/api/chat', 'sendChat', 'Send a billable provider request; returns JSON, not SSE. Tools require explicit enabled and allow settings.', objectSchema({ profile, messages: { type: 'array', items: message }, tools: objectSchema({ enabled: objectSchema({ webSearch: { type: 'boolean' }, readUrl: { type: 'boolean' } }), permissions: objectSchema({ webSearch: { enum: ['allow', 'ask', 'deny'] }, readUrl: { enum: ['allow', 'ask', 'deny'] } }), searchApiKey: { type: 'string', writeOnly: true } }) }, ['profile', 'messages'])],
     ['/api/media', 'generateMedia', 'Generate provider images or video. Can incur provider charges.', objectSchema({ ...credentials, model: text, mode: { enum: ['image_generation', 'video_generation'] }, prompt: text, generationParams: { type: 'object' }, attachments: { type: 'array', items: { type: 'object' } } }, ['baseUrl', 'apiKey', 'model', 'mode', 'prompt'])],
     ['/api/media/status', 'getMediaStatus', 'Poll a provider video request. Set content to true for completed OpenAI or OpenRouter MP4 content.', objectSchema({ ...credentials, model: text, requestId: text, content: { type: 'boolean' } }, ['baseUrl', 'apiKey', 'model', 'requestId'])],
@@ -112,7 +112,10 @@ export function openApi(origin: string) {
     operationId, summary,
     requestBody: { required: true, content: { 'application/json': { schema } } },
     responses: {
-      '200': { description: 'JSON result; shape depends on the operation and provider.', content: { 'application/json': { schema: { type: 'object' } } } },
+      '200': { description: 'JSON result or requested MP4 video content.', content: {
+        'application/json': { schema: { type: 'object' } },
+        ...(path === '/api/media/status' ? { 'video/mp4': { schema: { type: 'string', format: 'binary' } } } : {}),
+      } },
       '400': { description: 'Invalid configuration, credentials or provider request.' },
       '413': { description: 'Request exceeds the body size limit.' },
       '429': { description: 'Rate limited. Honor Retry-After.' },

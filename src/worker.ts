@@ -301,7 +301,7 @@ async function handleModels(request: Request, env: RuntimeEnv, outcome: Outcome)
   return json({ data })
 }
 
-async function readTextLimit(response: Response, limit: number): Promise<{ text: string; truncated: boolean }> {
+async function readTextLimit(response: Request | Response, limit: number): Promise<{ text: string; truncated: boolean }> {
   if (!response.body) {
     const text = await response.text()
     return { text: text.slice(0, limit), truncated: text.length > limit }
@@ -1852,7 +1852,8 @@ async function routeApi(url: URL, request: Request, env: RuntimeEnv, outcome: Ou
     case '/api/tools/read-url': return handleToolReadUrl(request, env)
     case '/api/activation': {
       const milestone = request.headers.get('x-byok-milestone')
-      if (request.headers.get('origin') !== url.origin || request.body ||
+      // Workers may expose an empty stream even on a bodyless browser POST.
+      if (request.headers.get('origin') !== url.origin || (await readTextLimit(request, 1)).text ||
         (milestone !== 'first_probe' && milestone !== 'first_reply')) return json({ error: { message: 'Invalid milestone' } }, 400)
       outcome.result = milestone
       return withSecurityHeaders(new Response(null, {status: 204, headers: { 'cache-control': 'no-store' }}))

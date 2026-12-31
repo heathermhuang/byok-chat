@@ -131,3 +131,13 @@ test('telemetry accepts only fixed milestones and never logs workspace data',asy
   assert.equal(logs[1].result,'first_reply')
   assert.doesNotMatch(JSON.stringify(logs),/arbitrary|private prompt|test-only|example.test|fixture/)
 })
+
+test('activation accepts a zero-length stream and rejects data or another origin',async()=>{
+  const origin='https://staging.byok.chat'
+  const signal=(body,source=origin)=>worker.fetch(new Request(origin+'/api/activation',{
+    method:'POST',body,headers:{origin:source,'x-byok-milestone':'first_probe'},
+  }),{})
+  assert.equal((await signal('')).status,204)
+  assert.equal((await signal('x')).status,400)
+  assert.equal((await signal('','https://other.example')).status,400)
+})
