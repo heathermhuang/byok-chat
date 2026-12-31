@@ -7,7 +7,7 @@ try {
   for (const optOut of [false, true]) {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
     const page = await context.newPage()
-    const events = [], errors = [], google = []
+    const events = [], errors = [], trackers = []
     page.on('pageerror', error => errors.push(error.message))
     if (optOut) await page.addInitScript(() => {
       localStorage.setItem('byok.chat.consent.v1',JSON.stringify({version:1,essential:true,analytics:false,updatedAt:new Date().toISOString()}))
@@ -16,7 +16,7 @@ try {
       const request = route.request()
       const { origin, pathname } = new URL(request.url())
       if (origin !== host) {
-        if (/google-analytics|googletagmanager/.test(origin)) google.push(origin)
+        if (/google-analytics|googletagmanager|cloudflareinsights/.test(origin)) trackers.push(origin)
         return route.fulfill({status:204})
       }
       if (!pathname.startsWith('/api/')) return route.continue()
@@ -52,9 +52,9 @@ try {
     await page.waitForLoadState('networkidle')
     await page.reload({waitUntil:'networkidle'})
     assert.deepEqual(events.sort(),optOut?[]:[['first_probe',204],['first_reply',204]])
-    assert.deepEqual(google,[])
+    assert.deepEqual(trackers,[])
     assert.deepEqual(errors,[])
-    console.log(JSON.stringify({optOut,manualFallback:true,events,google,errors}))
+    console.log(JSON.stringify({optOut,manualFallback:true,events,trackers,errors}))
     await context.close()
   }
 } finally { await browser.close() }
