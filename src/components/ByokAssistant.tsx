@@ -395,7 +395,9 @@ function ByokAuiMessage({
   const messageId = useAuiState((state) => state.message.id)
   const createdAt = useAuiState((state) => state.message.createdAt)
   const isRunning = useAuiState((state) => state.message.status?.type === 'running')
-  const custom = useAuiState((state) => (state.message.metadata.custom?.byok || {}) as ByokMessageCustom)
+  // The runtime inserts an optimistic message before attachment upload finishes.
+  // Keep the store snapshot stable while that message has no BYOK metadata.
+  const custom = useAuiState((state) => state.message.metadata.custom?.byok as ByokMessageCustom | undefined) ?? {}
   const label = role === 'user' ? 'You' : custom.metadata?.model || custom.model || model
   const hasPendingVideoJob = role === 'assistant' && Boolean(custom.actionContext?.mediaJob?.requestId && !custom.attachments?.length)
 
